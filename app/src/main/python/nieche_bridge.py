@@ -56,6 +56,11 @@ def set_touch(x, y, state):
     if _session:
         _session.set_touch(int(x), int(y), state)
 
+def input_reply(text, ok):
+
+    if _session:
+        _session.input_reply(str(text) if ok else None)
+
 def soft_key(side):
 
     if _session:

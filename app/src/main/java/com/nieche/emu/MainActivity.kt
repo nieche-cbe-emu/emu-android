@@ -59,6 +59,9 @@ class MainActivity : AppCompatActivity() {
 
     private val softQueue = ArrayDeque<String>()
 
+    private val inputQueue = ArrayDeque<Pair<String, Boolean>>()
+    private var inputDialog: AlertDialog? = null
+
     private val audio = AudioOut()
 
     private val freeFrames = java.util.concurrent.ConcurrentLinkedQueue<Bitmap>()
@@ -381,6 +384,32 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun askInput(o: org.json.JSONObject) {
+        if (!running || isFinishing) return
+        val secret = o.optBoolean("password")
+        val limit = o.optInt("max", 1)
+        val input = android.widget.EditText(this).apply {
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                (if (secret) android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD else 0)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(limit))
+            setText(o.optString("text"))
+            setSelection(text.length)
+        }
+        val reply = { text: String, ok: Boolean ->
+            inputDialog = null
+            synchronized(touchLock) { inputQueue.addLast(Pair(text, ok)) }
+        }
+        inputDialog = AlertDialog.Builder(this)
+            .setTitle(o.optString("title").ifEmpty { if (secret) "输入密码" else "输入文字" })
+            .setMessage("最多 $limit 个字")
+            .setView(input)
+            .setPositiveButton("好") { _, _ -> reply(input.text.toString(), true) }
+            .setNegativeButton("取消") { _, _ -> reply("", false) }
+            .setOnCancelListener { reply("", false) }
+            .show()
+    }
+
     private fun openCheat() {
         if (!running) {
             status.text = "先打开一个游戏"
@@ -479,7 +508,7 @@ class MainActivity : AppCompatActivity() {
         cheatState.clear()
         held.clear()
         keyMask = 0
-        synchronized(touchLock) { touchQueue.clear(); softQueue.clear() }
+        synchronized(touchLock) { touchQueue.clear(); softQueue.clear(); inputQueue.clear() }
         synchronized(keyLock) { keyLatch = 0 }
         val t = Thread {
             try {
@@ -545,6 +574,10 @@ class MainActivity : AppCompatActivity() {
                     val s = synchronized(touchLock) { softQueue.removeFirstOrNull() } ?: break
                     py.callAttr("soft_key", s)
                 }
+                while (true) {
+                    val r = synchronized(touchLock) { inputQueue.removeFirstOrNull() } ?: break
+                    py.callAttr("input_reply", r.first, r.second)
+                }
                 val px = py.callAttr("step").toJava(ByteArray::class.java)
                 if (px.isNotEmpty()) {
 
@@ -591,6 +624,7 @@ class MainActivity : AppCompatActivity() {
                         val o = arr.optJSONObject(i) ?: continue
                         when (o.optString("kind")) {
                             "exit" -> bye = true
+                            "input" -> ui.post { askInput(o) }
                             "audio" -> ui.post { audio.handle(o) }
                         }
                     }
@@ -621,6 +655,8 @@ class MainActivity : AppCompatActivity() {
         paused = false
         cheatPaused = false
         cheatState.clear()
+        inputDialog?.dismiss()
+        inputDialog = null
         audio.stop()
 
         thread?.join(3000)
