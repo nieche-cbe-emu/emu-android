@@ -1,14 +1,13 @@
 package com.nieche.emu
 
 import android.app.AlertDialog
-import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -28,7 +27,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var py: PyObject
 
-    private var thread: Thread? = null
+    @Volatile private var thread: Thread? = null
     private val ui = Handler(Looper.getMainLooper())
     @Volatile private var running = false
 
@@ -66,6 +65,8 @@ class MainActivity : AppCompatActivity() {
 
     private val freeFrames = java.util.concurrent.ConcurrentLinkedQueue<Bitmap>()
     private var held = mutableSetOf<String>()
+    private lateinit var binds: KeyBinds
+    private val padButtons = mutableMapOf<String, Button>()
 
     @Volatile private var fps = 20
 
@@ -81,8 +82,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topBar: LinearLayout
     private lateinit var rootBox: LinearLayout
 
-        private lateinit var controlsArea: View
-        private lateinit var joystick: JoystickView
+    private lateinit var controlsArea: View
+    private lateinit var joystick: JoystickView
     private var controlsVisible = true
     private lateinit var controlsPanel: LinearLayout
     private lateinit var pullBar: TextView
@@ -92,6 +93,7 @@ class MainActivity : AppCompatActivity() {
         if (!Python.isStarted()) Python.start(AndroidPlatform(this))
         py = Python.getInstance().getModule("nieche_bridge")
 
+        binds = KeyBinds(getSharedPreferences("nieche", MODE_PRIVATE))
         setContentView(buildUi())
 
         val msg = py.callAttr("init",
@@ -164,6 +166,14 @@ class MainActivity : AppCompatActivity() {
         }
         bar.addView(fpsButton)
         bar.addView(Button(this).apply {
+            text = "键位"
+            setOnClickListener {
+                KeyPanel(this@MainActivity, binds) {
+                    for ((slot, b) in padButtons) b.text = Keys.label[binds.onPad(slot)]
+                }.show()
+            }
+        })
+        bar.addView(Button(this).apply {
             text = "修改器"
             setOnClickListener { openCheat() }
         })
@@ -188,7 +198,7 @@ class MainActivity : AppCompatActivity() {
                 if (st == "move" && touchQueue.lastOrNull()?.third == "move") {
                     touchQueue.removeLast()
                 }
-                if (touchQueue.size < 64) touchQueue.addLast(Triple(x, y, st))
+                if (st == "up" || touchQueue.size < 64) touchQueue.addLast(Triple(x, y, st))
             }
         }
         screen.onZoom = { z ->
@@ -202,22 +212,51 @@ class MainActivity : AppCompatActivity() {
         return root
     }
 
-    private fun basicKeyButton(id: String, autoRepeat: Boolean = false): Button =
+    private fun press(id: String) {
+        held.add(id)
+        pushKeys()
+        if (id == "rsk") synchronized(touchLock) { softQueue.add("right") }
+    }
+
+    private fun release(id: String) {
+        held.remove(id)
+        pushKeys()
+    }
+
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        val id = (if (running) binds.find(e.keyCode) else null) ?: return super.dispatchKeyEvent(e)
+        if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) press(id)
+        if (e.action == KeyEvent.ACTION_UP) release(id)
+        return true
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            held.clear()
+            pushKeys()
+        }
+    }
+
+    private fun padButton(slot: String, autoRepeat: Boolean = false): Button =
         Button(this).apply {
-            text = Keys.label[id] ?: id
+            padButtons[slot] = this
+            text = Keys.label[binds.onPad(slot)]
             textSize = 13f
             isAllCaps = false
             setPadding(0, 0, 0, 0)
             minHeight = 0
             minimumHeight = 0
 
+            var id = ""
             var repeatTask: Runnable? = null
 
             setOnTouchListener { v, e ->
                 when (e.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> {
-                        held.add(id); pushKeys(); v.isPressed = true
-                        if (id == "rsk") synchronized(touchLock) { softQueue.add("right") }
+                        id = binds.onPad(slot)
+                        press(id)
+                        v.isPressed = true
                         if (autoRepeat) {
                             repeatTask = object : Runnable {
                                 var down = true
@@ -234,37 +273,13 @@ class MainActivity : AppCompatActivity() {
                     }
                     android.view.MotionEvent.ACTION_UP,
                     android.view.MotionEvent.ACTION_CANCEL -> {
-                        held.remove(id); pushKeys(); v.isPressed = false
+                        release(id)
+                        v.isPressed = false
                         if (autoRepeat) {
                             repeatTask?.let { v.removeCallbacks(it) }
                             repeatTask = null
                         }
                     }
-                }
-                true
-            }
-        }
-
-    private fun keyButton(id: String, weight: Float = 1f): Button =
-        Button(this).apply {
-            text = Keys.label[id] ?: id
-            textSize = 13f
-            isAllCaps = false
-            setPadding(0, 0, 0, 0)
-            minHeight = 0
-            minimumHeight = 0
-            layoutParams = LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, weight).apply { setMargins(2, 2, 2, 2) }
-
-            setOnTouchListener { v, e ->
-                when (e.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> {
-                        held.add(id); pushKeys(); v.isPressed = true
-
-                        if (id == "rsk") synchronized(touchLock) { softQueue.add("right") }
-                    }
-                    android.view.MotionEvent.ACTION_UP,
-                    android.view.MotionEvent.ACTION_CANCEL -> { held.remove(id); pushKeys(); v.isPressed = false }
                 }
                 true
             }
@@ -316,36 +331,35 @@ class MainActivity : AppCompatActivity() {
 
         val okSize = (joySize * 0.46).toInt()
         val funcSize = (joySize * 0.27).toInt()
-        val margin = (4 * dp).toInt()
 
-        val okBtn = basicKeyButton("ok", autoRepeat = true).apply { textSize = 20f }
+        val okBtn = padButton("center", autoRepeat = true).apply { textSize = 20f }
         val okLp = android.widget.RelativeLayout.LayoutParams(okSize, okSize).apply {
             addRule(android.widget.RelativeLayout.CENTER_IN_PARENT)
         }
         rightPanel.addView(okBtn, okLp)
 
-        val lskBtn = basicKeyButton("lsk")
+        val lskBtn = padButton("lt")
         val lskLp = android.widget.RelativeLayout.LayoutParams(funcSize, funcSize).apply {
             addRule(android.widget.RelativeLayout.ALIGN_PARENT_TOP)
             addRule(android.widget.RelativeLayout.ALIGN_PARENT_LEFT)
         }
         rightPanel.addView(lskBtn, lskLp)
 
-        val rskBtn = basicKeyButton("rsk")
+        val rskBtn = padButton("rt")
         val rskLp = android.widget.RelativeLayout.LayoutParams(funcSize, funcSize).apply {
             addRule(android.widget.RelativeLayout.ALIGN_PARENT_TOP)
             addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT)
         }
         rightPanel.addView(rskBtn, rskLp)
 
-        val callBtn = basicKeyButton("call")
+        val callBtn = padButton("lb")
         val callLp = android.widget.RelativeLayout.LayoutParams(funcSize, funcSize).apply {
             addRule(android.widget.RelativeLayout.ALIGN_PARENT_BOTTOM)
             addRule(android.widget.RelativeLayout.ALIGN_PARENT_LEFT)
         }
         rightPanel.addView(callBtn, callLp)
 
-        val endBtn = basicKeyButton("end")
+        val endBtn = padButton("rb")
         val endLp = android.widget.RelativeLayout.LayoutParams(funcSize, funcSize).apply {
             addRule(android.widget.RelativeLayout.ALIGN_PARENT_BOTTOM)
             addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT)
@@ -392,7 +406,7 @@ class MainActivity : AppCompatActivity() {
             isSingleLine = true
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 (if (secret) android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD else 0)
-            filters = arrayOf(android.text.InputFilter.LengthFilter(limit))
+            filters = arrayOf(android.text.InputFilter.LengthFilter(limit.coerceAtLeast(1)))
             setText(o.optString("text"))
             setSelection(text.length)
         }
@@ -418,14 +432,12 @@ class MainActivity : AppCompatActivity() {
 
         loopIdle = false
         cheatPaused = true
-        audio.pause()
+        audio.held = true
         status.text = "$statusBase  修改器（游戏已暂停）"
         CheatPanel(this, py, ui, ::runCore, cheatState).show {
             cheatPaused = false
-            if (running && !paused) {
-                audio.resume()
-                status.text = statusBase
-            }
+            audio.held = paused
+            if (running && !paused) status.text = statusBase
         }
     }
 
@@ -464,11 +476,19 @@ class MainActivity : AppCompatActivity() {
     private fun gamesDir() = File(filesDir, "games").apply { mkdirs() }
 
     private fun importAndRun(uri: Uri) {
-        val name = queryName(uri) ?: "game.cbe"
-        val dst = File(gamesDir(), name)
-
-        contentResolver.openInputStream(uri)?.use { input ->
-            dst.outputStream().use { input.copyTo(it) }
+        val tmp = File(cacheDir, "import.tmp")
+        val dst = try {
+            val name = (queryName(uri) ?: "").replace('\\', '/').substringAfterLast('/').trim()
+                .takeIf { it.isNotEmpty() && it != "." && it != ".." } ?: "game.cbe"
+            val input = contentResolver.openInputStream(uri) ?: throw java.io.IOException("读不到这个文件")
+            input.use { src -> tmp.outputStream().use { src.copyTo(it) } }
+            File(gamesDir(), name).also {
+                if (!tmp.renameTo(it)) throw java.io.IOException("写不进游戏库")
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            status.text = "导入失败：${e.message}"
+            return
         }
         startEmu(dst)
     }
@@ -502,37 +522,56 @@ class MainActivity : AppCompatActivity() {
     private fun startEmu(file: File) {
         stopEmu()
         ui.removeCallbacks(idleStop)
+        rootBox.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         running = true
         paused = false
         cheatPaused = false
         cheatState.clear()
+        audio.held = false
         held.clear()
         keyMask = 0
         synchronized(touchLock) { touchQueue.clear(); softQueue.clear(); inputQueue.clear() }
         synchronized(keyLock) { keyLatch = 0 }
         val t = Thread {
+            val me = Thread.currentThread()
             try {
-                val size = py.callAttr("start", file.absolutePath, false).toString()
+                val size = synchronized(coreLock) {
+                    if (!alive()) return@Thread
+                    py.callAttr("start", file.absolutePath, false).toString()
+                }
                 val (w, h) = size.split(",").map { it.trim().toInt() }
                 freeFrames.clear()
-                ui.post {
+                postFrom(me) {
                     statusBase = "${file.name}  ${w}x${h}"
                     status.text = statusBase
                     title = file.nameWithoutExtension
                 }
                 loop(w, h)
             } catch (e: Throwable) {
-                ui.post { status.text = "启动失败：${e.message}" }
+                android.util.Log.e("nieche", "模拟线程出错", e)
+                postFrom(me) {
+                    stopEmu()
+                    status.text = "出错了：${e.message}"
+                }
             } finally {
-
-                synchronized(coreLock) { try { py.callAttr("stop") } catch (_: Throwable) {} }
+                synchronized(coreLock) {
+                    val cur = thread
+                    if (cur == null || cur === me) try { py.callAttr("stop") } catch (_: Throwable) {}
+                }
             }
         }
         thread = t
         t.start()
     }
 
+    private fun alive() = running && thread === Thread.currentThread()
+
+    private fun postFrom(me: Thread, body: () -> Unit) {
+        ui.post { if (thread === me) body() }
+    }
+
     private fun loop(startW: Int, startH: Int) {
+        val me = Thread.currentThread()
         var fw = startW
         var fh = startH
 
@@ -541,7 +580,8 @@ class MainActivity : AppCompatActivity() {
 
         var tick = 0
         var mark = System.currentTimeMillis()
-        while (running) {
+        var next = System.nanoTime()
+        while (alive()) {
 
             if (paused || cheatPaused) {
                 lastMask = -1
@@ -551,8 +591,7 @@ class MainActivity : AppCompatActivity() {
             }
             loopIdle = false
 
-            val period = 1000L / fps
-            val t0 = System.currentTimeMillis()
+            val period = 1_000_000_000L / fps
 
             val m = synchronized(keyLock) {
                 val v = keyMask or keyLatch
@@ -589,7 +628,7 @@ class MainActivity : AppCompatActivity() {
                             fh = h
                             freeFrames.clear()
                             allocated = 0
-                            ui.post {
+                            postFrom(me) {
                                 statusBase = statusBase.replace(Regex("\\d+x\\d+$"), "${w}x${h}")
                                 status.text = statusBase
                             }
@@ -606,7 +645,7 @@ class MainActivity : AppCompatActivity() {
 
                             target.copyPixelsFromBuffer(ByteBuffer.wrap(px))
                             val shown = target
-                            ui.post {
+                            postFrom(me) {
                                 val old = screen.setFrame(shown)
                                 if (old != null && old !== shown) freeFrames.offer(old)
                             }
@@ -624,8 +663,8 @@ class MainActivity : AppCompatActivity() {
                         val o = arr.optJSONObject(i) ?: continue
                         when (o.optString("kind")) {
                             "exit" -> bye = true
-                            "input" -> ui.post { askInput(o) }
-                            "audio" -> ui.post { audio.handle(o) }
+                            "input" -> postFrom(me) { askInput(o) }
+                            "audio" -> postFrom(me) { audio.handle(o) }
                         }
                     }
                 } catch (e: org.json.JSONException) {
@@ -633,24 +672,30 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (bye) {
-                ui.post { stopEmu() }
+                postFrom(me) { stopEmu() }
                 return
             }
-            val dt = System.currentTimeMillis() - t0
-            if (dt < period) try { Thread.sleep(period - dt) } catch (_: InterruptedException) {}
+            next += period
+            val rest = next - System.nanoTime()
+            if (rest > 0) {
+                try { Thread.sleep(rest / 1_000_000, (rest % 1_000_000).toInt()) } catch (_: InterruptedException) {}
+            } else if (rest < -2 * period) {
+                next = System.nanoTime()
+            }
 
             if (++tick >= 30) {
                 val now = System.currentTimeMillis()
                 val real = 30000.0 / (now - mark).coerceAtLeast(1)
                 tick = 0
                 mark = now
-                ui.post { status.text = "%s  实测 %.1f fps".format(statusBase, real) }
+                postFrom(me) { if (!paused && !cheatPaused) status.text = "%s  实测 %.1f fps".format(statusBase, real) }
             }
         }
     }
 
     private fun stopEmu() {
         if (!running && thread == null) return
+        rootBox.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         running = false
         paused = false
         cheatPaused = false
@@ -672,18 +717,18 @@ class MainActivity : AppCompatActivity() {
         ui.removeCallbacks(idleStop)
         if (running && paused) {
             paused = false
-            audio.resume()
+            audio.held = cheatPaused
 
             held.clear()
             pushKeys()
-            status.text = statusBase
+            if (!cheatPaused) status.text = statusBase
         }
     }
 
     override fun onStop() {
         if (running && !isFinishing) {
             paused = true
-            audio.pause()
+            audio.held = true
             status.text = "$statusBase  已暂停"
             ui.postDelayed(idleStop, IDLE_STOP_MS)
         }
@@ -693,6 +738,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         ui.removeCallbacks(idleStop)
         stopEmu()
+        coreExec.shutdown()
         super.onDestroy()
     }
 

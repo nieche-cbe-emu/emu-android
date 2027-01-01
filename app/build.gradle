@@ -12,8 +12,8 @@ android {
         applicationId "com.nieche.emu"
         minSdk 24
         targetSdk 34
-        versionCode 48
-        versionName "1.0.0"
+        versionCode 49
+        versionName "1.0.1"
         ndk {
 
             abiFilters "arm64-v8a", "armeabi-v7a"
@@ -45,26 +45,34 @@ dependencies {
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
 }
 
+def notices = new File(buildDir, 'notices')
+tasks.register('copyNotices', Copy) {
+    from rootProject.file('LICENSE'), rootProject.file('THIRD-PARTY.md')
+    into notices
+}
+android.sourceSets.main.assets.srcDir notices
+preBuild.dependsOn copyNotices
+
 tasks.register('checkCoreFresh') {
     doLast {
-        def script = rootProject.file('../tools/core_stamp.py')
-        if (!script.exists() || !rootProject.file('../rust').exists()) {
+        def script = rootProject.file('../emu-tools/tools/core_stamp.py')
+        if (!script.exists() || !rootProject.file('../emu-core-rs').exists()) {
             logger.lifecycle('checkCoreFresh：旁边没有核心源码，跳过')
             return
         }
         def stamp = file('src/main/assets/core.stamp')
         if (!stamp.exists()) {
-            throw new GradleException('没有 assets/core.stamp：先跑 tools/build-android.sh 编出核心')
+            throw new GradleException('没有 assets/core.stamp：先跑 emu-tools/tools/build-android.sh 编出核心')
         }
         def have = stamp.text.trim().split(' ')[0]
         def proc = ['python3', script.path, '--hash'].execute()
         def want = proc.text.trim()
         proc.waitFor()
         if (proc.exitValue() != 0 || want.isEmpty()) {
-            throw new GradleException('算不出核心指纹：python3 tools/core_stamp.py --hash 失败')
+            throw new GradleException('算不出核心指纹：python3 emu-tools/tools/core_stamp.py --hash 失败')
         }
         if (have != want) {
-            throw new GradleException("libnieche.so 比 rust/ 旧（编的时候是 ${have}，现在是 ${want}）：先跑 tools/build-android.sh")
+            throw new GradleException("libnieche.so 比 emu-core-rs 旧（编的时候是 ${have}，现在是 ${want}）：先跑 emu-tools/tools/build-android.sh")
         }
         logger.lifecycle("checkCoreFresh：核心是最新的（${have}）")
     }

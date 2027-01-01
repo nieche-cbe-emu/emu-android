@@ -5,7 +5,5 @@ build/
 .gradle/
 local.properties
 app/build/
-app/src/main/python/emu/
-app/src/main/python/cbelib/
-app/src/main/python/unicorn/
-app/src/main/python/capstone/
+app/src/main/assets/core.stamp
+app/src/main/jniLibs/

@@ -27,6 +27,8 @@ class ScreenView @JvmOverloads constructor(
     private var drawY = 0f
 
     private var gesturing = false
+    private var lastX = 0
+    private var lastY = 0
 
     var onTouchGuest: ((Int, Int, String) -> Unit)? = null
 
@@ -103,7 +105,7 @@ class ScreenView @JvmOverloads constructor(
             if (!gesturing) {
 
                 gesturing = true
-                onTouchGuest?.invoke(0, 0, "up")
+                onTouchGuest?.invoke(lastX, lastY, "up")
             }
             return true
         }
@@ -123,6 +125,8 @@ class ScreenView @JvmOverloads constructor(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> "up"
             else -> return false
         }
+        lastX = gx
+        lastY = gy
         onTouchGuest?.invoke(gx, gy, state)
         if (state == "down") performClick()
         return true

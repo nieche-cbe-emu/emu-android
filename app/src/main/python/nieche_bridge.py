@@ -1,6 +1,5 @@
 
 import os
-import sys
 
 _session = None
 
