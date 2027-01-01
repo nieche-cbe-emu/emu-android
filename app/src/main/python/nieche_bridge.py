@@ -2,6 +2,7 @@
 import os
 
 _session = None
+_durable = False
 
 def init(native_lib_dir, data_dir):
 
@@ -26,8 +27,8 @@ def start(path, audio=False):
     stop()
     from nieche import NiecheSession
     _session = NiecheSession(path, audio=audio).boot()
-    import gamemods
-    gamemods.reset()
+    if _durable:
+        _session.cheat("set durability 1")
     w, h = _session.size
     return f"{w},{h}"
 
@@ -40,12 +41,7 @@ def size():
 
 def step():
 
-    if not _session:
-        return b""
-    px = _session.step()
-    import gamemods
-    gamemods.tick(_session)
-    return px
+    return _session.step() if _session else b""
 
 def set_keys(mask):
     if _session:
@@ -86,38 +82,46 @@ def cheat_lock(addr, width, value, on):
     if _session:
         _session.cheat_lock(int(addr), int(width), int(value), bool(on))
 
+def _mod(name):
+
+    mods = _session.cheat("list").get("mods", []) if _session else []
+    return next((m for m in mods if m["id"] == name), None)
+
+def _set_mod(name, *args):
+
+    if not _session:
+        return "没有在运行的游戏"
+    return _session.cheat(" ".join(["set", name, *(str(int(a)) for a in args)])).get("info", "")
+
 def mods_kind():
 
-    import gamemods
-    return gamemods.kind(_session)
+    if _mod("level"):
+        return "BW"
+    return "IsLet" if _mod("points") else ""
 
 def bw_roster():
 
-    import gamemods
-    r = gamemods.roster(_session) if _session else None
-    if not r:
-        return ""
-    return ";".join(f"{i}|{n}|{lv}|{1 if p else 0}" for i, n, lv, p in r)
+    m = _mod("level")
+    return ";".join(f"{i}|{r['name']}|{r['value']}|{1 if r['note'] else 0}"
+                    for i, r in enumerate(m["rows"])) if m else ""
 
 def bw_set_level(idx, lv):
-    import gamemods
-    return gamemods.set_level(_session, int(idx), int(lv)) if _session else "没有在运行的游戏"
+    return _set_mod("level", idx, lv)
 
 def bw_set_lock(on):
-    import gamemods
-    return gamemods.set_lock(_session, bool(on))
+    global _durable
+    _durable = bool(on)
+    return _set_mod("durability", _durable)
 
 def bw_is_locked():
-    import gamemods
-    return gamemods.is_locked()
+    return _durable
 
 def island_points():
-    import gamemods
-    return gamemods.island_points(_session)
+    m = _mod("points")
+    return m["value"] if m else -1
 
 def island_set_points(v):
-    import gamemods
-    return gamemods.island_set_points(_session, int(v))
+    return _set_mod("points", v)
 
 def events():
     return _session.take_events_json() if _session else "[]"
